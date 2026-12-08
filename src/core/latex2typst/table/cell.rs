@@ -1,5 +1,7 @@
 //! Cell types and alignment for table parsing
 
+use super::parser::SPECIAL_CELL_MARKER;
+
 /// Cell alignment options
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CellAlign {
@@ -59,7 +61,7 @@ impl GridCell {
         let mut cell = GridCell::new(raw.to_string());
 
         // Check if it's a special cell marker
-        if let Some(start_idx) = raw.find("___TYPST_CELL___:") {
+        if let Some(start_idx) = raw.find(SPECIAL_CELL_MARKER) {
             cell.is_special = true;
             let marker_content = &raw[start_idx..];
 
@@ -104,16 +106,33 @@ impl GridCell {
             if let Some(content_start) = marker_content.find('[') {
                 let mut depth = 1;
                 let mut content_end = content_start;
+                let mut escaped = false;
 
                 for (offset, ch) in marker_content[content_start + 1..].char_indices() {
-                    if ch == '[' {
-                        depth += 1;
-                    } else if ch == ']' {
-                        depth -= 1;
-                        if depth == 0 {
-                            content_end = content_start + 1 + offset;
-                            break;
+                    if std::mem::take(&mut escaped) {
+                        continue;
+                    }
+                    match ch {
+                        '\\' => escaped = true,
+                        '[' => depth += 1,
+                        ']' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                content_end = content_start + 1 + offset;
+                                break;
+                            }
                         }
+                        _ => {}
+                    }
+                }
+
+                // An unbalanced literal `[` inside the cell body (e.g.
+                // `\multicolumn{1}{c}{[}`) prevents `depth` from returning to
+                // zero; fall back to the wrapper's closing `]` so the sentinel
+                // is stripped instead of leaking into `cell.content`.
+                if content_end == content_start {
+                    if let Some(last_close) = marker_content[content_start + 1..].rfind(']') {
+                        content_end = content_start + 1 + last_close;
                     }
                 }
 
@@ -121,7 +140,7 @@ impl GridCell {
                     let inner_raw = &marker_content[content_start + 1..content_end];
 
                     // Recursively parse inner content if it contains another marker
-                    if inner_raw.contains("___TYPST_CELL___:") {
+                    if inner_raw.contains(SPECIAL_CELL_MARKER) {
                         let inner_cell = GridCell::parse(inner_raw);
 
                         // Merge attributes for nested commands (e.g., \multicolumn wrapping \multirow).
@@ -145,10 +164,12 @@ impl GridCell {
                         // Base content
                         cell.content = inner_raw.to_string();
                     }
+                } else {
+                    cell.content = raw.replace(SPECIAL_CELL_MARKER, "");
                 }
             } else {
                 // Fallback if brackets parsing failed, just strip marker
-                cell.content = raw.replace("___TYPST_CELL___:", "");
+                cell.content = raw.replace(SPECIAL_CELL_MARKER, "");
             }
         }
 

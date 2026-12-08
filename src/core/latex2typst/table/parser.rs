@@ -213,6 +213,12 @@ impl TableGridParser {
 pub(crate) const FULL_RULE_MARKER: &str = "|||HLINE|||";
 /// Marker for a partial rule (`\cline`, `\cmidrule`); its range follows in the stream.
 pub(crate) const PARTIAL_RULE_MARKER: &str = "|||CHLINE|||";
+/// Marker separating cells within a tabular row.
+pub(crate) const CELL_MARKER: &str = "|||CELL|||";
+/// Marker separating rows within a tabular environment.
+pub(crate) const ROW_MARKER: &str = "|||ROW|||";
+/// Prefix marker for `\multicolumn` / `\multirow` cells parsed by `GridCell`.
+pub(crate) const SPECIAL_CELL_MARKER: &str = "___TYPST_CELL___:";
 
 /// Register every rule in `row_str` in source order, returning the row with the
 /// markers — and only a partial rule's own range — removed. A row may carry
@@ -267,7 +273,7 @@ pub fn parse_with_grid_parser(
     let mut parser = TableGridParser::new(alignments);
     parser.set_vlines(vlines);
 
-    for row_str in content.split("|||ROW|||") {
+    for row_str in content.split(ROW_MARKER) {
         let row_str = row_str.trim();
         if row_str.is_empty() {
             continue;
@@ -282,7 +288,7 @@ pub fn parse_with_grid_parser(
 
         // Split into cells and clean each one
         let raw_cells: Vec<String> = clean_row
-            .split("|||CELL|||")
+            .split(CELL_MARKER)
             .map(clean_cell_content)
             .collect();
 
@@ -290,12 +296,12 @@ pub fn parse_with_grid_parser(
     }
 
     // Handle single row without ROW markers (edge case)
-    if parser.rows.is_empty() && content.contains("|||CELL|||") {
+    if parser.rows.is_empty() && content.contains(CELL_MARKER) {
         let clean_content = content
             .replace(PARTIAL_RULE_MARKER, "")
             .replace(FULL_RULE_MARKER, "");
         let raw_cells: Vec<String> = clean_content
-            .split("|||CELL|||")
+            .split(CELL_MARKER)
             .map(clean_cell_content)
             .collect();
         parser.process_row(raw_cells);

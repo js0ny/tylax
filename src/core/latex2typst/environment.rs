@@ -1057,8 +1057,6 @@ pub(crate) fn convert_cases(conv: &mut LatexConverter, node: &SyntaxNode, output
     conv.state.mode = prev_mode;
     conv.state.pop_env();
 
-    // Typst's `cases` draws no rules, so `\hline` is dropped.
-    let (content, _) = take_rule_markers(content.trim());
     let _ = write!(output, "cases({}) ", content.trim());
 }
 

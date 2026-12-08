@@ -35,4 +35,6 @@ mod tests;
 // Re-export public API
 pub use cell::CellAlign;
 pub use parser::parse_with_grid_parser;
-pub(crate) use parser::{FULL_RULE_MARKER, PARTIAL_RULE_MARKER};
+pub(crate) use parser::{
+    CELL_MARKER, FULL_RULE_MARKER, PARTIAL_RULE_MARKER, ROW_MARKER, SPECIAL_CELL_MARKER,
+};

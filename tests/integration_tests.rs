@@ -11698,4 +11698,144 @@ mod corpus_tail_regressions {
             "mat(delim: #none, 1, 2, 3 ; 4, 5, 6)"
         );
     }
+
+    /// Table/rule protocol sentinels (`|||HLINE|||`, `|||CHLINE|||`, `|||CELL|||`,
+    /// `___TYPST_CELL___:`) must never leak outside the environments that parse them.
+    #[test]
+    fn table_markers_do_not_leak_in_non_table_contexts() {
+        let no_preamble = L2TOptions {
+            preamble: PreambleMode::None,
+            ..Default::default()
+        };
+
+        // Reproduction: `\hline` inside `aligned` within `\[ ... \]`
+        let simplex = r"\[
+  \begin{aligned}
+  \zeta &= 13 - \;\;w_1 - 3x_2 - \;\;w_3 \\
+  \hline
+  x_1 &= \;\;2 - 2w_1 - 2x_2 + \;\;w_3 \\
+  w_2 &= \;\;1 + 2w_1 + 5x_2 \\
+  x_3 &= \;\;1 + 3w_1 + \;\;x_2 - 2w_3
+  \end{aligned}
+\]";
+        let doc_res = tylax::latex_to_typst_with_diagnostics_options(simplex, no_preamble.clone());
+        assert!(
+            !doc_res.output.contains("HLINE") && !doc_res.output.contains("|||"),
+            "leaked rule marker in aligned:\n{}",
+            doc_res.output
+        );
+        assert!(doc_res.output.contains("zeta") && doc_res.output.contains("x_(1)"));
+        assert!(
+            doc_res.warnings.iter().any(|w| w.message.contains("\\hline")),
+            "expected downgrade warning for dropped \\hline, got: {:?}",
+            doc_res.warnings
+        );
+
+        // Partial rules (`\cline`, `\cmidrule`) in `aligned` must also drop their range args.
+        let with_partial = r"\begin{aligned} a &= b \\ \cline{1-2} c &= d \\ \cmidrule[0.4pt](lr){1-2} e &= f \end{aligned}";
+        let partial_out = latex_to_typst(with_partial);
+        assert!(
+            !partial_out.contains("HLINE")
+                && !partial_out.contains("1 - 2")
+                && !partial_out.contains("0.4"),
+            "leaked partial rule or range in aligned: {partial_out}"
+        );
+        assert!(
+            partial_out.contains("a & = b")
+                && partial_out.contains("c & = d")
+                && partial_out.contains("e & = f"),
+            "missing rows after partial rule cleanup: {partial_out}"
+        );
+
+        // Bare `\cline` / `\cmidrule` without `{...}` must not swallow following
+        // parenthesized expressions, outer groups, or subsequent command args.
+        assert_eq!(latex_to_typst(r"\cline (x + y)"), "(x + y)");
+        assert_eq!(latex_to_typst(r"\cmidrule (x + y)"), "(x + y)");
+        let grouped_cline =
+            latex_document_to_typst_with_options(r"{\cline}{Keep this}", &no_preamble);
+        assert!(
+            grouped_cline.starts_with("Keep this") && !grouped_cline.contains("CHLINE"),
+            "bare \\cline in a group must not swallow a following outer group:\n{grouped_cline}"
+        );
+        let after_env = latex_document_to_typst_with_options(
+            r"\begin{aligned} a &= b \\ \cline \end{aligned}{Keep this}",
+            &no_preamble,
+        );
+        assert!(
+            after_env.contains("Keep this") && !after_env.contains("CHLINE"),
+            "bare \\cline inside aligned must not swallow outer group:\n{after_env}"
+        );
+        let in_frac = latex_to_typst(r"\frac{\cline}{x}");
+        assert!(
+            in_frac.contains('x') && !in_frac.contains("CHLINE"),
+            "bare \\cline in frac numerator must not swallow denominator: {in_frac}"
+        );
+
+        // Other math environments and bare text/math must not leak rule markers.
+        for snippet in [
+            r"\begin{align} a &= b \\ \hline c &= d \end{align}",
+            r"\begin{gather} a \\ \midrule b \end{gather}",
+            r"\begin{equation}\begin{split} a &= b \\ \hline c &= d \end{split}\end{equation}",
+            r"a \hline b",
+            r"a \toprule b \bottomrule c",
+        ] {
+            let out = latex_document_to_typst_with_options(snippet, &no_preamble);
+            assert!(
+                !out.contains("HLINE") && !out.contains("|||"),
+                "leaked marker for `{snippet}`:\n{out}"
+            );
+        }
+
+        // `\multicolumn` / `\multirow` outside `tabular` (e.g., in `array`) must unwrap cleanly.
+        let array_span = latex_to_typst(r"\begin{array}{cc} \multicolumn{2}{c}{x + 1} \\ a & b \end{array}");
+        assert!(
+            !array_span.contains("___TYPST_CELL___") && !array_span.contains("table.cell"),
+            "leaked table cell marker in array: {array_span}"
+        );
+        assert!(array_span.contains("x + 1"), "missing unwrapped content: {array_span}");
+
+        // `\multicolumn` with an unbalanced literal `[` inside `tabular` must not leak
+        // `___TYPST_CELL___:` or panic.
+        let bracket_cell = latex_document_to_typst_with_options(
+            r"\begin{tabular}{c}\multicolumn{1}{c}{[}\end{tabular}",
+            &no_preamble,
+        );
+        assert!(
+            !bracket_cell.contains("___TYPST_CELL___"),
+            "leaked cell sentinel on unbalanced `[` cell:\n{bracket_cell}"
+        );
+        assert!(
+            bracket_cell.contains("[[],"),
+            "expected parsed cell body, got:\n{bracket_cell}"
+        );
+        let spanned_bracket_cell = latex_document_to_typst_with_options(
+            r"\begin{tabular}{cc}\multicolumn{2}{c}{[}\end{tabular}",
+            &no_preamble,
+        );
+        assert!(
+            !spanned_bracket_cell.contains("___TYPST_CELL___")
+                && spanned_bracket_cell.contains("table.cell(colspan: 2)[[]"),
+            "expected spanned cell without sentinel, got:\n{spanned_bracket_cell}"
+        );
+
+        // Macro-expanded text that legitimately produces `|||HLINE|||` must not panic.
+        let macro_marker = latex_document_to_typst_with_options(
+            r"\newcommand{\marker}[1]{|||#1|||}\marker{HLINE}",
+            &no_preamble,
+        );
+        assert!(
+            macro_marker.contains("|||HLINE|||"),
+            "legitimate macro-expanded marker text should survive:\n{macro_marker}"
+        );
+
+        // `&` directly inside a `table` float (outside `tabular`) must not emit `|||CELL|||`.
+        let float_amp = latex_document_to_typst_with_options(
+            r"\begin{table}A & B\end{table}",
+            &no_preamble,
+        );
+        assert!(
+            !float_amp.contains("|||CELL|||"),
+            "leaked cell marker in table float:\n{float_amp}"
+        );
+    }
 }

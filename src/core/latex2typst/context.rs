@@ -22,6 +22,7 @@ use fxhash::FxHashMap;
 use lazy_static::lazy_static;
 
 use super::engine::{ArgumentErrorType, EngineWarning};
+use super::table::{CELL_MARKER, ROW_MARKER};
 use super::{parse_latex, ConversionResult, ConversionWarning, WarningKind};
 
 use super::utils::{
@@ -217,6 +218,20 @@ pub enum EnvironmentContext {
     TikZ,
     Verbatim,
     Theorem(String), // Theorem-like environment with name
+}
+
+impl EnvironmentContext {
+    /// Whether this environment parses `FULL_RULE_MARKER` / `PARTIAL_RULE_MARKER`
+    /// (`\hline`, `\cline`, booktabs rules) from its converted body.
+    pub(crate) fn accepts_rule_markers(&self) -> bool {
+        matches!(self, EnvironmentContext::Tabular | EnvironmentContext::Matrix)
+    }
+
+    /// Whether this environment parses `CELL_MARKER`, `ROW_MARKER`, and
+    /// `SPECIAL_CELL_MARKER` via the table grid parser.
+    pub(crate) fn accepts_table_cells(&self) -> bool {
+        matches!(self, EnvironmentContext::Tabular)
+    }
 }
 
 /// Macro definition
@@ -2009,6 +2024,34 @@ impl LatexConverter {
                 continue;
             }
 
+            // A dropped `\cline`/`\cmidrule` outside tabular/matrix carries its
+            // `[width]`/`(trim)`/`{a-b}` arguments as following siblings in the
+            // same sequence; skip them within `children` only so a bare
+            // `{\cline}{Keep this}` never swallows an outer group.
+            if !self.state.in_preamble
+                && !self.state.current_env().accepts_rule_markers()
+                && self.state.pending_citation.is_none()
+                && self.state.pending_reference.is_none()
+                && self.pending_section.is_none()
+                && self.siunitx_arg_collector.is_none()
+            {
+                if let Some((rule_name, has_bound_arg)) = partial_rule_command(child) {
+                    if !self.state.macros.contains_key(rule_name) {
+                        self.visit_element(child.clone(), output);
+                        index = if has_bound_arg {
+                            index + 1
+                        } else {
+                            skip_dropped_partial_rule_args(
+                                children,
+                                index + 1,
+                                rule_name == "cmidrule",
+                            )
+                        };
+                        continue;
+                    }
+                }
+            }
+
             self.visit_element(child.clone(), output);
             index += 1;
         }
@@ -2391,9 +2434,7 @@ impl LatexConverter {
                 EnvironmentContext::Matrix => output.push_str("zws, "),
                 EnvironmentContext::Cases => output.push_str("& "),
                 EnvironmentContext::Align => output.push_str("& "),
-                EnvironmentContext::Tabular | EnvironmentContext::Table => {
-                    output.push_str("|||CELL|||")
-                }
+                env if env.accepts_table_cells() => output.push_str(CELL_MARKER),
                 _ => output.push('&'),
             },
 
@@ -2786,7 +2827,7 @@ impl LatexConverter {
             EnvironmentContext::Align | EnvironmentContext::Equation => {
                 output.push_str(" \\ ");
             }
-            EnvironmentContext::Tabular => output.push_str("|||ROW|||"),
+            env if env.accepts_table_cells() => output.push_str(ROW_MARKER),
             _ => output.push_str("\\ "),
         }
     }
@@ -3610,5 +3651,96 @@ impl LatexConverter {
 impl Default for LatexConverter {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// If `elem` is a `\cline` or `\cmidrule` command, return its base name and
+/// whether MiTeX already bound a required argument inside the command node.
+fn partial_rule_command(elem: &SyntaxElement) -> Option<(&'static str, bool)> {
+    let node = elem.as_node()?;
+    let cmd = CmdItem::cast(node.clone())?;
+    let name_tok = cmd.name_tok()?;
+    let name = name_tok.text().trim_start_matches('\\');
+    let has_bound_arg = cmd.syntax().children().any(|c| is_required_clause(&c));
+    match name {
+        "cline" => Some(("cline", has_bound_arg)),
+        "cmidrule" => Some(("cmidrule", has_bound_arg)),
+        _ => None,
+    }
+}
+
+/// Advance past sibling arguments of a dropped `\cline{a-b}` or
+/// `\cmidrule[width](trim){a-b}` within `children`.
+///
+/// Returns `start` unchanged if no required `{...}` range group follows in the
+/// same sibling sequence, so a bare rule command never swallows outer groups or
+/// unrelated following expressions.
+fn skip_dropped_partial_rule_args(
+    children: &[SyntaxElement],
+    start: usize,
+    allow_optional: bool,
+) -> usize {
+    let is_trivia = |elem: &SyntaxElement| {
+        matches!(
+            elem.kind(),
+            SyntaxKind::TokenWhiteSpace
+                | SyntaxKind::TokenLineBreak
+                | SyntaxKind::TokenComment
+                | SyntaxKind::ItemBlockComment
+        )
+    };
+    let skip_trivia = |mut i: usize| {
+        while i < children.len() && is_trivia(&children[i]) {
+            i += 1;
+        }
+        i
+    };
+    let skip_balanced = |i: usize, open: SyntaxKind, close: SyntaxKind| -> Option<usize> {
+        if i >= children.len() || children[i].kind() != open {
+            return None;
+        }
+        let mut depth = 0usize;
+        let mut k = i;
+        while k < children.len() {
+            let kind = children[k].kind();
+            if kind == open {
+                depth += 1;
+            } else if kind == close {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(k + 1);
+                }
+            }
+            k += 1;
+        }
+        None
+    };
+
+    let mut i = skip_trivia(start);
+
+    if allow_optional {
+        // Optional `[width]` before `(trim)` or `{a-b}`.
+        if i < children.len() && children[i].kind() == SyntaxKind::ItemBracket {
+            i = skip_trivia(i + 1);
+        } else if let Some(next) =
+            skip_balanced(i, SyntaxKind::TokenLBracket, SyntaxKind::TokenRBracket)
+        {
+            i = skip_trivia(next);
+        }
+
+        // Optional `(trim)` before `{a-b}`.
+        if i < children.len() && children[i].kind() == SyntaxKind::ItemParen {
+            i = skip_trivia(i + 1);
+        } else if let Some(next) =
+            skip_balanced(i, SyntaxKind::TokenLParen, SyntaxKind::TokenRParen)
+        {
+            i = skip_trivia(next);
+        }
+    }
+
+    if i < children.len() && children[i].kind() == SyntaxKind::ItemCurly {
+        i + 1
+    } else {
+        start
     }
 }

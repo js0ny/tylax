@@ -22,6 +22,7 @@ use super::context::{
     PendingReference, PendingSection, PendingSiunitx, SiunitxKind, SIZED_BAR_SENTINEL,
     SIZED_DOUBLE_BAR_SENTINEL,
 };
+use super::table::{FULL_RULE_MARKER, PARTIAL_RULE_MARKER, SPECIAL_CELL_MARKER};
 use super::utils::{protect_top_level_comma, sanitize_label, to_roman_numeral};
 use super::{ConversionWarning, WarningKind};
 use crate::features::images::ImageAttributes;
@@ -559,6 +560,34 @@ fn warn_unknown_math_command(conv: &mut LatexConverter, name: &str) {
         WarningKind::UnsupportedMacro,
         message,
     ));
+}
+
+/// Warn once per command that a table rule was dropped in a context whose Typst
+/// target has no horizontal rules.
+fn warn_dropped_table_rule(conv: &mut LatexConverter, name: &str) {
+    let message = format!(
+        "Table rule `\\{name}` dropped: Typst has no equivalent horizontal rule in this environment."
+    );
+    if conv.state.warnings.contains(&message) {
+        return;
+    }
+    conv.state.warnings.push(message.clone());
+    conv.state
+        .add_warning(ConversionWarning::new(WarningKind::ParseError, message));
+}
+
+/// Warn once per command that `\multicolumn`/`\multirow` was unwrapped outside
+/// a tabular environment.
+fn warn_unwrapped_table_span(conv: &mut LatexConverter, name: &str) {
+    let message = format!(
+        "Table span `\\{name}` unwrapped: cell spans are only supported inside tabular environments."
+    );
+    if conv.state.warnings.contains(&message) {
+        return;
+    }
+    conv.state.warnings.push(message.clone());
+    conv.state
+        .add_warning(ConversionWarning::new(WarningKind::ParseError, message));
 }
 
 /// The delimiter after `\big` and its kin, as written.
@@ -2686,26 +2715,56 @@ pub fn convert_command(conv: &mut LatexConverter, elem: SyntaxElement, output: &
             output.push_str(&content);
         }
 
-        // Table commands
+        // Table commands — emit internal protocol markers only inside
+        // environments whose consumer actually parses them; elsewhere degrade
+        // cleanly so sentinels never leak into final Typst output.
         "hline" | "toprule" | "midrule" | "bottomrule" => {
-            output.push_str("|||HLINE|||");
+            if conv.state.current_env().accepts_rule_markers() {
+                output.push_str(FULL_RULE_MARKER);
+            } else {
+                warn_dropped_table_rule(conv, base_name);
+            }
         }
         // A partial rule needs its own marker so the parser knows what follows
         // is a column RANGE, not a cell that merely reads `3-4` (issue #43).
         "cline" | "cmidrule" => {
-            output.push_str("|||CHLINE|||");
+            if conv.state.current_env().accepts_rule_markers() {
+                output.push_str(PARTIAL_RULE_MARKER);
+            } else {
+                warn_dropped_table_rule(conv, base_name);
+            }
         }
         "multicolumn" => {
             let ncols = conv.get_required_arg(&cmd, 0).unwrap_or("1".to_string());
             let _align = conv.get_required_arg(&cmd, 1);
             let content = conv.convert_required_arg(&cmd, 2).unwrap_or_default();
-            let _ = write!(output, "___TYPST_CELL___:table.cell(colspan: {})[{}]", ncols, content);
+            if conv.state.current_env().accepts_table_cells() {
+                let _ = write!(
+                    output,
+                    "{}table.cell(colspan: {})[{}]",
+                    SPECIAL_CELL_MARKER, ncols, content
+                );
+            } else {
+                warn_unwrapped_table_span(conv, base_name);
+                output.push_str(&content);
+                space_in_math(conv, output);
+            }
         }
         "multirow" => {
             let nrows = conv.get_required_arg(&cmd, 0).unwrap_or("1".to_string());
             let _width = conv.get_required_arg(&cmd, 1);
             let content = conv.convert_required_arg(&cmd, 2).unwrap_or_default();
-            let _ = write!(output, "___TYPST_CELL___:table.cell(rowspan: {})[{}]", nrows, content);
+            if conv.state.current_env().accepts_table_cells() {
+                let _ = write!(
+                    output,
+                    "{}table.cell(rowspan: {})[{}]",
+                    SPECIAL_CELL_MARKER, nrows, content
+                );
+            } else {
+                warn_unwrapped_table_span(conv, base_name);
+                output.push_str(&content);
+                space_in_math(conv, output);
+            }
         }
 
         // Extensible arrows with text above/below

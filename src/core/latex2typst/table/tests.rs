@@ -233,6 +233,19 @@ fn test_grid_cell_parse() {
     assert_eq!(cell.rowspan, 2);
     assert_eq!(cell.colspan, 3);
     assert!(cell.is_special);
+
+    // Unbalanced literal `[` in cell body must not leave the internal sentinel behind
+    let cell = GridCell::parse("___TYPST_CELL___:table.cell(colspan: 1)[[]");
+    assert_eq!(cell.colspan, 1);
+    assert_eq!(cell.content, "[");
+
+    // Nested span with unbalanced literal `[`
+    let cell = GridCell::parse(
+        "___TYPST_CELL___:table.cell(colspan: 2)[___TYPST_CELL___:table.cell(rowspan: 2)[[]]",
+    );
+    assert_eq!(cell.colspan, 2);
+    assert_eq!(cell.rowspan, 2);
+    assert_eq!(cell.content, "[");
 }
 
 #[test]
