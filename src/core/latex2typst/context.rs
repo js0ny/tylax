@@ -224,7 +224,10 @@ impl EnvironmentContext {
     /// Whether this environment parses `FULL_RULE_MARKER` / `PARTIAL_RULE_MARKER`
     /// (`\hline`, `\cline`, booktabs rules) from its converted body.
     pub(crate) fn accepts_rule_markers(&self) -> bool {
-        matches!(self, EnvironmentContext::Tabular | EnvironmentContext::Matrix)
+        matches!(
+            self,
+            EnvironmentContext::Tabular | EnvironmentContext::Matrix
+        )
     }
 
     /// Whether this environment parses `CELL_MARKER`, `ROW_MARKER`, and

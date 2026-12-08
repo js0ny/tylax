@@ -11726,7 +11726,10 @@ mod corpus_tail_regressions {
         );
         assert!(doc_res.output.contains("zeta") && doc_res.output.contains("x_(1)"));
         assert!(
-            doc_res.warnings.iter().any(|w| w.message.contains("\\hline")),
+            doc_res
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("\\hline")),
             "expected downgrade warning for dropped \\hline, got: {:?}",
             doc_res.warnings
         );
@@ -11787,12 +11790,16 @@ mod corpus_tail_regressions {
         }
 
         // `\multicolumn` / `\multirow` outside `tabular` (e.g., in `array`) must unwrap cleanly.
-        let array_span = latex_to_typst(r"\begin{array}{cc} \multicolumn{2}{c}{x + 1} \\ a & b \end{array}");
+        let array_span =
+            latex_to_typst(r"\begin{array}{cc} \multicolumn{2}{c}{x + 1} \\ a & b \end{array}");
         assert!(
             !array_span.contains("___TYPST_CELL___") && !array_span.contains("table.cell"),
             "leaked table cell marker in array: {array_span}"
         );
-        assert!(array_span.contains("x + 1"), "missing unwrapped content: {array_span}");
+        assert!(
+            array_span.contains("x + 1"),
+            "missing unwrapped content: {array_span}"
+        );
 
         // `\multicolumn` with an unbalanced literal `[` inside `tabular` must not leak
         // `___TYPST_CELL___:` or panic.
@@ -11829,10 +11836,8 @@ mod corpus_tail_regressions {
         );
 
         // `&` directly inside a `table` float (outside `tabular`) must not emit `|||CELL|||`.
-        let float_amp = latex_document_to_typst_with_options(
-            r"\begin{table}A & B\end{table}",
-            &no_preamble,
-        );
+        let float_amp =
+            latex_document_to_typst_with_options(r"\begin{table}A & B\end{table}", &no_preamble);
         assert!(
             !float_amp.contains("|||CELL|||"),
             "leaked cell marker in table float:\n{float_amp}"
